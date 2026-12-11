@@ -149,6 +149,7 @@ export class Canvas {
   private proj: Projection | null = null;
   private collapsed = new Set<string>();
   private life = new Map<string, LifeView>();
+  private weights = new Map<string, { weight: number; alive: number }>();
   /** Atualizações em lote (arrastar um grupo): o desenho só é refeito no fim. */
   private batching = false;
 
@@ -243,8 +244,9 @@ export class Canvas {
   }
 
   /** Estado do grafo evolutivo: vazio nos diagramas estáticos, que continuam iguais. */
-  setLife(life: Map<string, LifeView>) {
+  setLife(life: Map<string, LifeView>, weights = new Map<string, { weight: number; alive: number }>()) {
     this.life = life;
+    this.weights = weights;
     this.renderAll();
   }
 
@@ -820,6 +822,12 @@ export class Canvas {
     const label = el('text', { x: f.x + 12 * s, y: f.y + 13 * s, class: 'frame-label' }, head);
     label.textContent = f.text;
     label.style.fontSize = `${12 * s}px`;
+    const gw = this.weights.get(f.id);
+    if (gw) {
+      const tag = el('text', { x: f.x + f.w - 12 * s, y: f.y + 13 * s, class: 'life-tag frame-weight', 'text-anchor': 'end' }, g);
+      tag.textContent = `★ ${gw.weight} · ${gw.alive} vivos`;
+      tag.style.fontSize = `${11 * s}px`;
+    }
     return g;
   }
 
@@ -838,9 +846,12 @@ export class Canvas {
     // Duas folhas atrás sugerem a pilha: há mais coisa aqui dentro.
     el('rect', { x: 8, y: 8, width: w, height: h, rx: RADIUS, class: 'group-stack' }, g);
     el('rect', { x: 4, y: 4, width: w, height: h, rx: RADIUS, class: 'group-stack' }, g);
-    el('rect', { width: w, height: h, rx: RADIUS, class: 'node-rect' }, g);
+    const gw = this.weights.get(n.id);
+    const rect = el('rect', { width: w, height: h, rx: RADIUS, class: 'node-rect' }, g);
+    // Mais filhos (e origens mais diversas), mais peso: borda mais grossa.
+    if (gw) rect.style.strokeWidth = String(1.5 + Math.min(5, Math.log2(1 + gw.weight) * 0.9));
     el('text', { x: w / 2, y: h / 2 - 5, class: 'node-label' }, g).textContent = n.text;
-    el('text', { x: w / 2, y: h / 2 + 12, class: 'group-count' }, g).textContent = `${n.hidden} itens`;
+    el('text', { x: w / 2, y: h / 2 + 12, class: 'group-count' }, g).textContent = gw ? `${n.hidden} itens · ★ ${gw.weight}` : `${n.hidden} itens`;
     return g;
   }
 

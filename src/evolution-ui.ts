@@ -1,6 +1,6 @@
 import type { Canvas, LifeView } from './canvas';
 import { DIAGRAM } from './diagrams';
-import { adopt, associate, birth, candidates, converge, createState, DEFAULTS, kill, planConverge, population, promote, tick, whyNotSpawn, type EvoState } from './evolution';
+import { adopt, associate, birth, candidates, converge, createState, DEFAULTS, groupWeights, kill, planConverge, population, promote, tick, whyNotSpawn, type EvoState } from './evolution';
 import type { Store } from './store';
 
 /**
@@ -158,6 +158,9 @@ export class EvolutionUI {
       const edge = this.store.addEdge(parent.id, node.id);
       const r = birth(this.state, node.id, { kind, parent: parent.id, ttl: this.ttl(), edgeId: edge?.id, label: node.text });
       this.state = r.state;
+      // Quem nasce dentro de um grupo fractal fica no grupo: é o que faz o peso dele crescer com os filhos.
+      const home = (this.store.diagram.groups ?? []).find((g) => g.members.some((m) => m.kind === 'node' && m.id === parent.id));
+      if (home) this.store.joinGroup(node.id, home.id);
       this.store.select({ kind: 'node', id: parent.id });
     } finally {
       this.busy = false;
@@ -281,7 +284,9 @@ export class EvolutionUI {
     }
     // Só desenha a vida quando houve evolução: um diagrama estático segue idêntico.
     const evolved = this.state.clock > 0 || this.state.log.length > 0;
-    this.canvas.setLife(evolved ? life : new Map());
+    const weights = new Map<string, { weight: number; alive: number }>();
+    if (evolved) for (const [id, w] of Object.entries(groupWeights(this.state, this.store.diagram.groups ?? []))) weights.set(id, w);
+    this.canvas.setLife(evolved ? life : new Map(), weights);
     const pop = population(this.state);
     const $ = (s: string) => this.root.querySelector<HTMLElement>(s)!;
     $('#evo-clock').textContent = `t=${this.state.clock} · ${pop.permanent} perm · ${pop.consolidated} cons · ${pop.temporary} temp`;

@@ -298,3 +298,39 @@ export function converge(
   const r = kill(s, plan.replaced, label);
   return { state: r.state, removed: r.removed };
 }
+
+export interface GroupWeight {
+  /** S = w1 × origens independentes + w2 × filhos vivos (em qualquer profundidade). */
+  weight: number;
+  alive: number;
+  origins: number;
+}
+
+/**
+ * Peso de cada grupo fractal: cresce com a quantidade de filhos vivos e, mais ainda, com a diversidade de origens
+ * entre eles (a mesma fórmula da força de existência, aplicada à população inteira do grupo). É só leitura: o zoom
+ * (colapsar ou abrir) não muda o ciclo de vida dos nós de dentro, e o peso é recalculado a cada ciclo.
+ */
+export function groupWeights(
+  state: EvoState,
+  groups: { id: string; members: { kind: 'node' | 'group'; id: string }[] }[],
+  cfg: EvoConfig = DEFAULTS,
+): Record<string, GroupWeight> {
+  const byId = new Map(groups.map((g) => [g.id, g]));
+  const out: Record<string, GroupWeight> = {};
+  for (const g of groups) {
+    const nodes: string[] = [];
+    const seen = new Set<string>();
+    const stack = [g.id];
+    while (stack.length) {
+      const cur = byId.get(stack.pop()!);
+      if (!cur || seen.has(cur.id)) continue;
+      seen.add(cur.id);
+      for (const m of cur.members) (m.kind === 'node' ? nodes.push(m.id) : stack.push(m.id));
+    }
+    const alive = nodes.filter((id) => state.life[id]);
+    const origins = new Set(alive.flatMap((id) => state.life[id].originIds));
+    out[g.id] = { weight: strength(origins.size, alive.length, cfg), alive: alive.length, origins: origins.size };
+  }
+  return out;
+}

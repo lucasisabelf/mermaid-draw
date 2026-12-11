@@ -231,6 +231,17 @@ export function addGroup(d: Diagram, input: NewGroup): DiagramEvent {
   return groupsEvent(d, next);
 }
 
+/** Põe um retângulo no grupo `groupId` (ao lado dos irmãos). Usado quando um filho nasce dentro de um grupo. */
+export function addToGroup(d: Diagram, nodeId: string, groupId: string): DiagramEvent {
+  getNode(d, nodeId);
+  getGroup(d, groupId);
+  if (parentIndex(d).has(nodeId)) throw new OpError(409, `"${nodeId}" já está em um grupo.`);
+  const next = d.groups!.map((g) => (g.id === groupId ? { ...g, members: [...g.members, { kind: 'node' as const, id: nodeId }] } : { ...g }));
+  const errors = validateGroups({ nodes: d.nodes, groups: next });
+  if (errors.length) throw new OpError(400, errors.join('; '));
+  return groupsEvent(d, next);
+}
+
 export function updateGroup(d: Diagram, id: string, patch: { text?: string }): DiagramEvent {
   checkFields(patch, ['text']);
   getGroup(d, id);

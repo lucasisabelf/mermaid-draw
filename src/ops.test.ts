@@ -195,3 +195,16 @@ describe('Mermaid', () => {
     expect(diagram.edges.map((e) => e.id)).toEqual(['eabc', 'e2', 'e3']);
   });
 });
+
+describe('addToGroup', () => {
+  it('põe o retângulo no grupo e recusa quem já tem grupo', () => {
+    const d = ops.buildDiagram({
+      nodes: [{ id: 'a', text: 'A', x: 0, y: 0 }, { id: 'b', text: 'B', x: 0, y: 0 }, { id: 'c', text: 'C', x: 0, y: 0 }],
+      edges: [],
+      groups: [{ id: 'g', text: 'G', members: [{ kind: 'node', id: 'a' }, { kind: 'node', id: 'b' }] }],
+    });
+    const ev = ops.addToGroup(d, 'c', 'g');
+    expect(ev.type === 'groups.changed' && ev.groups[0].members.map((m) => m.id)).toEqual(['a', 'b', 'c']);
+    expect(() => ops.addToGroup(d, 'a', 'g')).toThrow(/já está/);
+  });
+});

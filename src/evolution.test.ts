@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { adopt, associate, birth, candidates, converge, createState, depth, independent, kill, planConverge, population, promote, tick, whyNotSpawn, DEFAULTS, type EvoState } from './evolution';
+import { groupWeights, adopt, associate, birth, candidates, converge, createState, depth, independent, kill, planConverge, population, promote, tick, whyNotSpawn, DEFAULTS, type EvoState } from './evolution';
 
 const born = (s: EvoState, id: string, parent: string | null, kind: 'temporary' | 'permanent' = 'temporary', ttl?: number) => {
   const r = birth(s, id, { kind, parent, ttl });
@@ -169,5 +169,38 @@ describe('convergência de linhagens', () => {
     expect(r.removed.sort()).toEqual(['A1', 'A2']);
     expect(s.dead.A1).toBeDefined();
     expect(s.life.B2.originIds).toEqual(['B']);
+  });
+});
+
+describe('peso dos grupos fractais', () => {
+  const grp = (id: string, members: string[], kind: 'node' | 'group' = 'node') => ({ id, members: members.map((m) => ({ kind, id: m })) });
+
+  it('cresce com a quantidade de filhos vivos', () => {
+    let s = adopt(createState(), ['A']);
+    s = born(s, 'a1', 'A');
+    const w1 = groupWeights(s, [grp('g', ['A', 'a1'])]).g.weight;
+    s = born(s, 'a2', 'A');
+    const w2 = groupWeights(s, [grp('g', ['A', 'a1', 'a2'])]).g.weight;
+    expect(w2).toBeGreaterThan(w1);
+    expect(groupWeights(s, [grp('g', ['A', 'a1', 'a2'])]).g).toMatchObject({ alive: 3, origins: 1 });
+  });
+
+  it('diversidade de origens pesa mais que quantidade da mesma raiz', () => {
+    let s = adopt(createState(), ['A', 'B']);
+    for (const id of ['a1', 'a2', 'a3']) s = tick(born(s, id, 'A')).state;
+    const mesma = groupWeights(s, [grp('g', ['a1', 'a2', 'a3'])]).g.weight;
+    s = born(s, 'b1', 'B');
+    const diversa = groupWeights(s, [grp('g', ['a1', 'a2', 'b1'])]).g.weight;
+    expect(diversa).toBeGreaterThan(mesma);
+  });
+
+  it('inclui grupos aninhados e some o que morre, sem o zoom interferir', () => {
+    let s = adopt(createState(), ['A']);
+    s = born(s, 'x', 'A', 'temporary', 2);
+    const groups = [grp('in', ['x']), { id: 'out', members: [{ kind: 'group' as const, id: 'in' }, { kind: 'node' as const, id: 'A' }] }];
+    expect(groupWeights(s, groups).out.alive).toBe(2);
+    const after = run(s, 2).s;
+    expect(groupWeights(after, groups).out.alive).toBe(1);
+    expect(groupWeights(after, groups).in.alive).toBe(0);
   });
 });

@@ -170,6 +170,11 @@ export class Store {
     this.run((d) => ops.updateGroup(d, id, { text }));
   }
 
+  /** O retângulo passa a ser membro do grupo (o filho de quem está num grupo nasce no mesmo grupo). */
+  joinGroup(nodeId: string, groupId: string) {
+    this.run((d) => ops.addToGroup(d, nodeId, groupId));
+  }
+
   /** Remove um retângulo (e as setas dele) sem mexer na seleção de quem chamou. */
   removeNode(id: string) {
     if (this.node(id)) this.run((d) => ops.removeNode(d, id));
