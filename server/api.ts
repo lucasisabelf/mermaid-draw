@@ -21,6 +21,11 @@ import { OpError, type DiagramEvent } from '../src/ops.ts';
  *   GET    /api/edges/:id                    uma seta
  *   PATCH  /api/edges/:id                    altera {text?, from?, to?, animated?}
  *   DELETE /api/edges/:id                    remove
+ *   GET    /api/groups                       lista os grupos {id, text, members: [{kind, id}]}
+ *   POST   /api/groups                       agrupa {text, members: [ids de retângulos e/ou grupos], id?}
+ *   PUT    /api/groups                       substitui a hierarquia inteira {groups: [...]}  ([] desfaz tudo)
+ *   PATCH  /api/groups/:id                   renomeia {text}
+ *   DELETE /api/groups/:id                   desagrupa: os membros sobem para o pai (nada é apagado)
  *   POST   /api/edges/:id/pulse              manda uma "mensagem" pela seta {label?}: só o evento edge.pulse,
  *                                            sem salvar nem mudar o rev
  *   GET    /api/diagram                      código Mermaid (204 se ainda não há diagrama)
@@ -203,6 +208,41 @@ export function createApi(filePath: string, options: ApiOptions = {}) {
           // Efêmero: não entra no estado, não sobe o rev. Quem estiver olhando vê a mensagem passar.
           broadcast({ type: 'edge.pulse', id: ref, label: body.label?.trim() || undefined, source });
           return send(res, 204);
+        }
+      }
+
+      if (resource === 'groups') {
+        const groupsOut = () => diagram().groups ?? [];
+        if (parts.length === 1) {
+          if (method === 'GET') return send(res, 200, groupsOut());
+          if (method === 'POST') {
+            const body = await readJson(req);
+            commit(source, (d) => ops.addGroup(d, body));
+            const made = groupsOut().find((g) => g.id === body.id) ?? groupsOut().at(-1);
+            return send(res, 201, made);
+          }
+          if (method === 'PUT') {
+            const body = await readJson(req);
+            // Valida com as mesmas regras de um diagrama novo; retângulos e setas não mudam.
+            const built = ops.buildDiagram({ nodes: diagram().nodes, edges: diagram().edges, groups: body.groups ?? [] });
+            commit(source, (d) => {
+              d.groups = built.groups;
+              return { type: 'groups.changed', groups: built.groups ?? [] };
+            });
+            return send(res, 200, groupsOut());
+          }
+        }
+        if (parts.length === 2) {
+          if (method === 'PATCH') {
+            const body = await readJson(req);
+            commit(source, (d) => ops.updateGroup(d, ref, body));
+            return send(res, 200, ops.getGroup(diagram(), ref));
+          }
+          if (method === 'DELETE') {
+            commit(source, (d) => ops.removeGroup(d, ref));
+            return send(res, 204);
+          }
+          if (method === 'GET') return send(res, 200, ops.getGroup(diagram(), ref));
         }
       }
 

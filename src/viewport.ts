@@ -19,14 +19,17 @@ export interface Box {
 export const MIN_ZOOM = 0.2;
 export const MAX_ZOOM = 3;
 
-export const clampZoom = (k: number) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, k));
+/** Com grupos, o zoom vai bem mais longe: cada nível de hierarquia precisa de uma escala própria para colapsar. */
+export const MIN_ZOOM_GROUPS = 0.02;
+
+export const clampZoom = (k: number, min = MIN_ZOOM) => Math.min(MAX_ZOOM, Math.max(min, k));
 
 export const toWorld = (v: View, sx: number, sy: number) => ({ x: (sx - v.x) / v.k, y: (sy - v.y) / v.k });
 export const toScreen = (v: View, wx: number, wy: number) => ({ x: wx * v.k + v.x, y: wy * v.k + v.y });
 
 /** Muda a escala mantendo parado o ponto da tela (sx, sy) — o do cursor, num zoom pela roda. */
-export function zoomAt(v: View, k: number, sx: number, sy: number): View {
-  const next = clampZoom(k);
+export function zoomAt(v: View, k: number, sx: number, sy: number, min = MIN_ZOOM): View {
+  const next = clampZoom(k, min);
   const w = toWorld(v, sx, sy);
   return { k: next, x: sx - w.x * next, y: sy - w.y * next };
 }
@@ -35,10 +38,10 @@ export function zoomAt(v: View, k: number, sx: number, sy: number): View {
  * Enquadra `box` numa tela `width × height`, com `pad` px de folga, centralizado. `maxZoom` evita
  * ampliar demais um desenho pequeno (ver tudo não passa de 100%; o zoom num retângulo vai além).
  */
-export function fitBox(box: Box, width: number, height: number, pad = 40, maxZoom = 1): View {
+export function fitBox(box: Box, width: number, height: number, pad = 40, maxZoom = 1, minZoom = MIN_ZOOM): View {
   const availW = Math.max(1, width - pad * 2);
   const availH = Math.max(1, height - pad * 2);
-  const k = clampZoom(Math.min(maxZoom, availW / Math.max(1, box.w), availH / Math.max(1, box.h)));
+  const k = clampZoom(Math.min(maxZoom, availW / Math.max(1, box.w), availH / Math.max(1, box.h)), minZoom);
   return { k, x: width / 2 - (box.x + box.w / 2) * k, y: height / 2 - (box.y + box.h / 2) * k };
 }
 

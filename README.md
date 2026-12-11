@@ -134,6 +134,19 @@ Na primeira vez, um `diagram.json` solto (o formato de antes) vira o primeiro di
 - **Movimento reduzido:** com `prefers-reduced-motion`, só a cor muda.
 - **Exportação:** as animações não entram no SVG/PNG exportado; a seta animada sai como uma seta comum.
 
+### Grupos e zoom semântico (experimental)
+
+Grupos reúnem retângulos e **outros grupos**, sem limite de profundidade. Ao afastar o zoom, um grupo vira **um retângulo só**; ao aproximar, os componentes reaparecem.
+
+- **Agrupar:** `Shift`+clique escolhe vários retângulos ou grupos (do mesmo nível) e `G` agrupa, ou use o botão da barra do canvas. O nome abre para digitar. **Desagrupar:** selecione o grupo (clique no nome da moldura ou no retângulo colapsado) e `Shift+G`; os componentes sobem para o grupo de cima, nada é apagado. `Delete` num grupo também só desagrupa.
+- **Como colapsa:** quando o maior lado do grupo, na tela, fica abaixo de 220 px; volta a abrir acima de 280 px (histerese, para não piscar). É a mesma regra em qualquer nível. O retângulo colapsado cresce ao afastar para continuar legível (nunca passa do tamanho do grupo). Com grupos, o zoom mínimo cai de 20% para 2%. `Z` num grupo enquadra os componentes dele.
+- **Setas:** cada seta vai de representante a representante. As que ficam dentro de um grupo colapsado somem; as de mesma origem e destino se **agregam** (`×N`, com os ids no tooltip), mantendo a direção. Um laço de retângulo visível continua visível. Seta agregada é só leitura: editar ou apagar exige abrir o grupo. Seta sozinha entre dois representantes continua sendo a original.
+- **Pulsos:** o pulso de uma seta agregada viaja pela seta agregada; o de uma seta interna a um grupo colapsado faz o próprio grupo pulsar.
+- **O modelo não muda com o zoom:** a projeção é derivada (`src/projection.ts`, função pura) e nunca é salva; o zoom não altera o diagrama nem o `rev`.
+- **No código Mermaid** a hierarquia vai em comentários, no fim: `%% @group <id> <membros separados por vírgula> <nome>`. Diagramas sem grupos continuam iguais.
+- **Regras:** ids de retângulos e grupos compartilham o mesmo espaço; cada item tem um só pai; sem ciclos nem grupos vazios. Remover um retângulo o tira dos grupos, e o grupo que esvazia some (em cascata).
+- **Limites da PoC:** ligar setas a um grupo colapsado e arrastar retângulos para dentro de um grupo existente ainda não existem; agrupe pelo `Shift`+clique. Os limiares de zoom estão em `src/projection.ts` e são pontos de calibração.
+
 ### Exportar SVG e PNG
 
 Os botões da barra superior baixam o **desenho do canvas**, com os retângulos nas posições em que você os colocou (`mermaid-draw.svg` e `mermaid-draw.png`):
@@ -216,10 +229,13 @@ curl -X PUT --data-binary @meu.mmd localhost:5173/api/diagram     # substitui tu
 | `PATCH` | `/api/edges/:id` | Altera `{text?, from?, to?, animated?}` |
 | `POST` | `/api/edges/:id/pulse` | Manda uma mensagem pela seta, `{label?}`: só o evento `edge.pulse`, sem salvar nem mudar o `rev` |
 | `DELETE` | `/api/edges/:id` | Remove |
+| `GET` · `POST` | `/api/groups` | Lista os grupos (`id`, `text`, `members: [{kind, id}]`) · agrupa `{text, members: [ids de retângulos e/ou grupos], id?}` → `201`. Os membros precisam ter o mesmo pai |
+| `PUT` | `/api/groups` | Substitui a hierarquia inteira `{groups: [...]}`; `[]` desfaz tudo. Valida referências, pai único e ciclos |
+| `GET` · `PATCH` · `DELETE` | `/api/groups/:id` | Um grupo · renomeia `{text}` · desagrupa (os membros sobem para o pai; nada é apagado) |
 | `GET` | `/api/diagram` | Código Mermaid gerado na hora (`204` se ainda não há diagrama) |
 | `PUT` | `/api/diagram` | Substitui tudo a partir de código Mermaid (mantém os ids das setas que continuam iguais) |
 | `GET` | `/api/diagram.json` | Estado completo: `{rev, diagram}` |
-| `PUT` | `/api/diagram.json` | Substitui tudo a partir de `{nodes, edges}` |
+| `PUT` | `/api/diagram.json` | Substitui tudo a partir de `{nodes, edges, groups?}` |
 | `GET` | `/api/d/<nome>/events` | Server-Sent Events do diagrama: um `snapshot` ao conectar e depois um evento por mudança |
 | `GET` | `/api/diagrams` | Lista os diagramas (`slug`, `name`, `nodes`, `edges`, `createdAt`, `updatedAt`) |
 | `POST` | `/api/diagrams` · `/api/diagrams/import?name=` | Cria `{name}` · importa um `.zip` ou `.mmd` (até 10 MB) |
@@ -290,6 +306,7 @@ server/diagrams.ts vários diagramas (uma pasta cada), a API da lista e o plugin
 - [x] Exportar SVG/PNG
 - [x] Setas animadas e mensagens percorrendo a seta ([#1](https://github.com/lucasisabelf/mermaid-draw/issues/1))
 - [x] Vários diagramas, com o menu ☰ ([#2](https://github.com/lucasisabelf/mermaid-draw/issues/2))
+- [x] Grupos e zoom semântico fractal (PoC, branch `experiment/fractal-zoom`)
 
 ## Licença
 

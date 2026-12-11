@@ -1,4 +1,5 @@
-import { cleanOwner, freeSlot, ID_RE, nextId, OWNER_MAX, type Diagram, type DiagramEdge, type DiagramNode } from './model.ts';
+import { dissolve, insertGroup, parentIndex, prune, validateGroups } from './groups.ts';
+import { cleanOwner, freeSlot, ID_RE, nextId, oneLine, OWNER_MAX, type Diagram, type DiagramEdge, type DiagramGroup, type DiagramNode } from './model.ts';
 
 /**
  * Operações granulares sobre o diagrama, usadas pelo servidor e pelo navegador.
@@ -14,7 +15,10 @@ export type NewEdge = { id?: string; from: string; to: string; text?: string; an
 
 export type DiagramEvent =
   | { type: 'node.added' | 'node.updated'; node: DiagramNode }
-  | { type: 'node.removed'; id: string; edges: string[] }
+  /** `groups`: a hierarquia depois da remoção (retângulo some dos grupos; grupo que esvaziou some também). */
+  | { type: 'node.removed'; id: string; edges: string[]; groups?: DiagramGroup[] }
+  /** Qualquer mudança na hierarquia (criar, renomear, desfazer): traz a lista inteira, que é pequena. */
+  | { type: 'groups.changed'; groups: DiagramGroup[] }
   | { type: 'edge.added' | 'edge.updated'; edge: DiagramEdge }
   | { type: 'edge.removed'; id: string }
   | { type: 'diagram.replaced'; diagram: Diagram };
@@ -97,7 +101,7 @@ export function addNode(d: Diagram, input: NewNode): DiagramEvent {
   const { id, ...patch } = input;
   checkFields(patch, NODE_FIELDS);
   checkNodePatch(patch);
-  checkNewId(id, d.nodes);
+  checkNewId(id, [...d.nodes, ...(d.groups ?? [])]);
   const slot = patch.x === undefined || patch.y === undefined ? freeSlot(d.nodes) : undefined;
   const node: DiagramNode = {
     id: id ?? nextId('n', d.nodes.map((n) => n.id)),
@@ -136,7 +140,9 @@ export function removeNode(d: Diagram, id: string): DiagramEvent {
   const edges = d.edges.filter((e) => e.from === id || e.to === id).map((e) => e.id);
   d.nodes = d.nodes.filter((n) => n.id !== id);
   d.edges = d.edges.filter((e) => !edges.includes(e.id));
-  return { type: 'node.removed', id, edges };
+  const groups = prune(d);
+  if (groups) d.groups = groups.length ? groups : undefined;
+  return { type: 'node.removed', id, edges, ...(groups ? { groups } : {}) };
 }
 
 // ---- setas -----------------------------------------------------------------
@@ -183,6 +189,61 @@ export function removeEdge(d: Diagram, id: string): DiagramEvent {
   return { type: 'edge.removed', id };
 }
 
+// ---- grupos ----------------------------------------------------------------
+
+export type NewGroup = { id?: string; text: string; members: string[] };
+
+const allIds = (d: Diagram) => [...d.nodes, ...(d.groups ?? [])];
+
+const groupsEvent = (d: Diagram, groups: DiagramGroup[]): DiagramEvent => {
+  d.groups = groups.length ? groups : undefined;
+  return { type: 'groups.changed', groups };
+};
+
+export function getGroup(d: Diagram, id: string): DiagramGroup {
+  const g = d.groups?.find((g) => g.id === id);
+  if (!g) throw new OpError(404, `Grupo "${id}" não encontrado.`);
+  return g;
+}
+
+/**
+ * Agrupa retângulos e/ou grupos. Os membros precisam ter o mesmo pai (ou nenhum): o grupo novo ocupa o lugar deles.
+ * `members` aceita ids de retângulos e de grupos.
+ */
+export function addGroup(d: Diagram, input: NewGroup): DiagramEvent {
+  checkFields(input, ['id', 'text', 'members']);
+  if (typeof input.text !== 'string' || !oneLine(input.text)) throw new OpError(400, '"text" deve ser o nome do grupo.');
+  if (!Array.isArray(input.members) || !input.members.length) throw new OpError(400, '"members" deve listar ao menos um retângulo ou grupo.');
+  checkNewId(input.id, allIds(d));
+  const ids = [...new Set(input.members)];
+  const members = ids.map((id) => {
+    if (d.nodes.some((n) => n.id === id)) return { kind: 'node' as const, id };
+    if (d.groups?.some((g) => g.id === id)) return { kind: 'group' as const, id };
+    throw new OpError(400, `"members": "${id}" não existe.`);
+  });
+  const parents = parentIndex(d);
+  const owners = new Set(ids.map((id) => parents.get(id) ?? ''));
+  if (owners.size > 1) throw new OpError(409, 'Os itens escolhidos estão em grupos diferentes: agrupe só itens do mesmo nível.');
+  const group: DiagramGroup = { id: input.id ?? nextId('g', allIds(d).map((x) => x.id)), text: oneLine(input.text), members };
+  const next = insertGroup(d.groups ?? [], group, [...owners][0] || undefined);
+  const errors = validateGroups({ nodes: d.nodes, groups: next });
+  if (errors.length) throw new OpError(400, errors.join('; '));
+  return groupsEvent(d, next);
+}
+
+export function updateGroup(d: Diagram, id: string, patch: { text?: string }): DiagramEvent {
+  checkFields(patch, ['text']);
+  getGroup(d, id);
+  if (patch.text === undefined || typeof patch.text !== 'string' || !oneLine(patch.text)) throw new OpError(400, '"text" deve ser um nome não vazio.');
+  return groupsEvent(d, d.groups!.map((g) => (g.id === id ? { ...g, text: oneLine(patch.text!) } : { ...g })));
+}
+
+/** Desagrupa: os membros sobem para o pai do grupo (ou ficam soltos); nada é apagado. */
+export function removeGroup(d: Diagram, id: string): DiagramEvent {
+  getGroup(d, id);
+  return groupsEvent(d, dissolve(d.groups!, id));
+}
+
 // ---- diagrama inteiro ------------------------------------------------------
 
 /** Monta um diagrama validando cada retângulo e seta com as mesmas regras das operações. */
@@ -194,6 +255,22 @@ export function buildDiagram(input: unknown): Diagram {
   const d: Diagram = { nodes: [], edges: [] };
   for (const n of src.nodes) addNode(d, n);
   for (const e of src.edges) addEdge(d, e);
+  if (src.groups !== undefined) {
+    if (!Array.isArray(src.groups)) throw new OpError(400, '"groups" deve ser uma lista.');
+    const groups = src.groups.map((g) => {
+      if (!g || typeof g !== 'object' || typeof g.id !== 'string' || !ID_RE.test(g.id) || typeof g.text !== 'string' || !Array.isArray(g.members)) {
+        throw new OpError(400, 'Cada grupo precisa de { id, text, members }.');
+      }
+      const members = g.members.map((m) => {
+        if (!m || (m.kind !== 'node' && m.kind !== 'group') || typeof m.id !== 'string') throw new OpError(400, `Membro inválido no grupo "${g.id}".`);
+        return { kind: m.kind, id: m.id };
+      });
+      return { id: g.id, text: oneLine(g.text), members };
+    });
+    const errors = validateGroups({ nodes: d.nodes, groups });
+    if (errors.length) throw new OpError(400, `Hierarquia inválida: ${errors.join('; ')}.`);
+    if (groups.length) d.groups = groups;
+  }
   return d;
 }
 
@@ -212,6 +289,10 @@ export function applyEvent(d: Diagram, ev: DiagramEvent): Diagram {
     case 'node.removed':
       d.nodes = d.nodes.filter((n) => n.id !== ev.id);
       d.edges = d.edges.filter((e) => !ev.edges.includes(e.id) && e.from !== ev.id && e.to !== ev.id);
+      if (ev.groups) d.groups = ev.groups.length ? clone(ev.groups) : undefined;
+      return d;
+    case 'groups.changed':
+      d.groups = ev.groups.length ? clone(ev.groups) : undefined;
       return d;
     case 'edge.added':
     case 'edge.updated': {

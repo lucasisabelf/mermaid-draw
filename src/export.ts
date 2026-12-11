@@ -12,6 +12,12 @@ svg { font: 14px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
 .edge-line { fill: none; stroke: #6b7385; stroke-width: 2; }
 .arrow-head { fill: #6b7385; }
 .edge-label-bg { fill: #ffffff; stroke: #d9dde3; }
+.frame-rect { fill: rgba(79,107,237,0.06); stroke: rgba(79,107,237,0.5); stroke-width: 1.5; stroke-dasharray: 6 4; }
+.frame-head-bg { fill: transparent; }
+.frame-label { fill: #4f6bed; font-size: 12px; font-weight: 600; dominant-baseline: central; }
+.group-stack { fill: #ffffff; stroke: #8a94a6; stroke-width: 1.5; opacity: 0.7; }
+.group-node .node-rect { stroke: #4f6bed; }
+.group-count { fill: #667085; font-size: 11px; text-anchor: middle; dominant-baseline: central; }
 `;
 
 const FILE_NAME = 'mermaid-draw';

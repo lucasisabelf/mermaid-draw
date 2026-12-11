@@ -1,3 +1,5 @@
+import { validateGroups } from './groups.ts';
+
 export interface DiagramNode {
   id: string;
   text: string;
@@ -19,9 +21,24 @@ export interface DiagramEdge {
   animated?: boolean;
 }
 
+/** Um grupo reúne retângulos e outros grupos (recursivamente). Cada item tem no máximo um pai. */
+export interface GroupMember {
+  kind: 'node' | 'group';
+  id: string;
+}
+
+export interface DiagramGroup {
+  /** Compartilha o espaço de ids dos retângulos: o representante de um grupo colapsado usa o próprio id. */
+  id: string;
+  text: string;
+  members: GroupMember[];
+}
+
 export interface Diagram {
   nodes: DiagramNode[];
   edges: DiagramEdge[];
+  /** Hierarquia opcional: diagramas sem grupos continuam valendo. O zoom nunca a altera. */
+  groups?: DiagramGroup[];
 }
 
 export interface ParseResult {
@@ -38,6 +55,8 @@ const EDGE_RE = new RegExp(`^(${ID})(?:\\s+(${ID})@|\\s*)-->\\s*(?:\\|(?:"([^"]*
 const ANIMATE_RE = new RegExp(`^(${ID})@\\{\\s*animate\\s*:\\s*true\\s*\\}$`);
 const CLASS_RE = new RegExp(`^class\\s+(${ID}(?:\\s*,\\s*${ID})*)\\s+(${ID})$`);
 const OWNER_RE = new RegExp(`^%%\\s*@owner\\s+(${ID})\\s+(.+)$`);
+// `%% @group g1 n1,n2,g2 Texto do grupo`: membros (retângulos e grupos) separados por vírgula, depois o texto.
+const GROUP_RE = new RegExp(`^%%\\s*@group\\s+(${ID})\\s+(${ID}(?:\\s*,\\s*${ID})*)\\s+(.+)$`);
 const POS_RE = new RegExp(`^%%\\s*@pos\\s+(${ID})\\s+(-?\\d+(?:\\.\\d+)?)\\s+(-?\\d+(?:\\.\\d+)?)$`);
 
 // `<` e `>` também são escapados: o texto nunca pode ser lido como o HTML que separa o responsável.
@@ -49,6 +68,9 @@ const OWNER_MARK = '👤';
 const LABEL_RE = new RegExp(`^(.*)<br/><small>${OWNER_MARK} (.+)</small>$`);
 const labelOf = (n: DiagramNode) =>
   n.owner ? `${escape(n.text)}<br/><small>${OWNER_MARK} ${escape(n.owner)}</small>` : escape(n.text);
+
+/** Texto de grupo em uma linha só (vai num comentário). */
+export const oneLine = (s: string) => s.replace(/\s+/g, ' ').trim();
 
 export const OWNER_MAX = 60;
 /** Responsável em uma linha só: espaços repetidos e quebras viram um espaço. */
@@ -77,6 +99,8 @@ export function toMermaid(d: Diagram): string {
   }
   if (d.nodes.length) lines.push('');
   for (const n of d.nodes) lines.push(`%% @pos ${n.id} ${Math.round(n.x)} ${Math.round(n.y)}`);
+  // Filhos antes dos pais: o texto fica legível de baixo para cima, e o parser aceita qualquer ordem.
+  for (const g of d.groups ?? []) lines.push(`%% @group ${g.id} ${g.members.map((m) => m.id).join(',')} ${oneLine(g.text)}`);
   return lines.join('\n');
 }
 
@@ -92,6 +116,7 @@ export function parseMermaid(code: string, previous?: Diagram): ParseResult {
   const activeIds = new Set<string>();
   const animatedIds = new Set<string>();
   const owners = new Map<string, string>();
+  const groupLines: { id: string; members: string[]; text: string }[] = [];
 
   const ensureNode = (id: string) => {
     let n = nodes.get(id);
@@ -109,6 +134,11 @@ export function parseMermaid(code: string, previous?: Diagram): ParseResult {
     const pos = POS_RE.exec(line);
     if (pos) {
       positions.set(pos[1], { x: Number(pos[2]), y: Number(pos[3]) });
+      return;
+    }
+    const group = GROUP_RE.exec(line);
+    if (group) {
+      groupLines.push({ id: group[1], members: group[2].split(',').map((m) => m.trim()), text: unescape(oneLine(group[3])) });
       return;
     }
     const owner = OWNER_RE.exec(line);
@@ -192,7 +222,17 @@ export function parseMermaid(code: string, previous?: Diagram): ParseResult {
   for (const e of edges) if (!e.id) e.id = nextId('e', edges.map((x) => x.id));
   for (const e of edges) if (animatedIds.has(e.id)) e.animated = true;
 
-  return { diagram: { nodes: [...nodes.values()], edges }, errors };
+  const diagram: Diagram = { nodes: [...nodes.values()], edges };
+  if (groupLines.length) {
+    const groupIds = new Set(groupLines.map((g) => g.id));
+    diagram.groups = groupLines.map((g) => ({
+      id: g.id,
+      text: g.text,
+      members: g.members.map((id) => ({ kind: groupIds.has(id) && !nodes.has(id) ? ('group' as const) : ('node' as const), id })),
+    }));
+    errors.push(...validateGroups(diagram).map((m) => `Grupos: ${m}`));
+  }
+  return { diagram, errors };
 }
 
 /** Primeira vaga livre de uma grade, longe dos retângulos em `taken`. */

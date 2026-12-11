@@ -365,7 +365,7 @@ export function createDiagrams(dir: string, options: WorkspaceOptions = {}) {
       }
 
       // Rotas antigas, sem prefixo: o primeiro diagrama da lista.
-      if (['nodes', 'edges', 'diagram', 'diagram.json'].includes(resource)) return api(list()[0].slug).handler(req, res, next);
+      if (['nodes', 'edges', 'groups', 'diagram', 'diagram.json'].includes(resource)) return api(list()[0].slug).handler(req, res, next);
 
       if (parts.length) return send(res, 404, { error: `Rota não encontrada: ${method} /api${url.pathname}` });
       next();

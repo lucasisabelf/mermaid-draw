@@ -215,3 +215,69 @@ describe('API granular', () => {
     ctrl.abort();
   });
 });
+
+describe('grupos', () => {
+  const seed = async () => {
+    await start();
+    for (const id of ['a', 'b', 'c']) await call('POST', '/nodes', { id, text: id });
+    await call('POST', '/edges', { from: 'a', to: 'c', id: 'e1' });
+  };
+
+  it('agrupa, aninha, renomeia e desagrupa, com rev e persistência', async () => {
+    await seed();
+    const g = await call('POST', '/groups', { id: 'G1', text: 'Par', members: ['a', 'b'] });
+    expect(g.status).toBe(201);
+    expect(g.json).toEqual({ id: 'G1', text: 'Par', members: [{ kind: 'node', id: 'a' }, { kind: 'node', id: 'b' }] });
+    expect((await call('POST', '/groups', { id: 'G2', text: 'Tudo', members: ['G1', 'c'] })).status).toBe(201);
+    expect((await call('PATCH', '/groups/G2', { text: 'Sistema' })).json.text).toBe('Sistema');
+    expect((await call('DELETE', '/groups/G1')).status).toBe(204);
+    expect((await call('GET', '/groups')).json).toEqual([
+      { id: 'G2', text: 'Sistema', members: [{ kind: 'node', id: 'a' }, { kind: 'node', id: 'b' }, { kind: 'node', id: 'c' }] },
+    ]);
+    // setas e retângulos intactos
+    expect((await call('GET', '/edges')).json).toHaveLength(1);
+    const saved = JSON.parse(fs.readFileSync(path.join(dir, 'diagram.json'), 'utf8'));
+    expect(saved.diagram.groups).toHaveLength(1);
+  });
+
+  it('recusa referências inválidas, pais diferentes e ids repetidos', async () => {
+    await seed();
+    await call('POST', '/groups', { id: 'G1', text: 'Par', members: ['a', 'b'] });
+    expect((await call('POST', '/groups', { text: 'X', members: ['zzz'] })).status).toBe(400);
+    expect((await call('POST', '/groups', { text: 'X', members: [] })).status).toBe(400);
+    expect((await call('POST', '/groups', { text: 'X', members: ['a', 'c'] })).status).toBe(409);
+    expect((await call('POST', '/groups', { id: 'c', text: 'X', members: ['G1'] })).status).toBe(409);
+    expect((await call('PATCH', '/groups/nao-existe', { text: 'X' })).status).toBe(404);
+    const ciclo = await call('PUT', '/groups', { groups: [{ id: 'G', text: 'G', members: [{ kind: 'group', id: 'H' }] }, { id: 'H', text: 'H', members: [{ kind: 'group', id: 'G' }] }] });
+    expect(ciclo.status).toBe(400);
+  });
+
+  it('remover um retângulo tira-o dos grupos e remove os que esvaziaram; o evento chega aos navegadores', async () => {
+    await seed();
+    await call('POST', '/groups', { id: 'G1', text: 'Par', members: ['a', 'b'] });
+    await call('DELETE', '/nodes/a');
+    expect((await call('GET', '/groups')).json[0].members).toEqual([{ kind: 'node', id: 'b' }]);
+    await call('DELETE', '/nodes/b');
+    expect((await call('GET', '/groups')).json).toEqual([]);
+  });
+
+  it('o JSON completo e o código Mermaid levam a hierarquia (e diagramas sem grupos seguem iguais)', async () => {
+    await seed();
+    await call('POST', '/groups', { id: 'G1', text: 'Par', members: ['a', 'b'] });
+    const code = (await call('GET', '/diagram')).text;
+    expect(code).toContain('%% @group G1 a,b Par');
+    await call('PUT', '/diagram', 'flowchart LR\n    x("X")\n%% @pos x 1 1\n');
+    expect((await call('GET', '/groups')).json).toEqual([]);
+    expect((await call('PUT', '/diagram', code)).status).toBe(204);
+    expect((await call('GET', '/groups')).json).toHaveLength(1);
+  });
+
+  it('o zoom (o cliente) nunca muda o rev: só operações de grupo mudam', async () => {
+    await seed();
+    const before = (await call('GET', '/diagram.json')).rev;
+    await call('GET', '/groups');
+    expect((await call('GET', '/diagram.json')).rev).toBe(before);
+    await call('POST', '/groups', { text: 'Par', members: ['a', 'b'] });
+    expect((await call('GET', '/diagram.json')).rev).toBe(before + 1);
+  });
+});

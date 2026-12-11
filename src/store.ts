@@ -2,7 +2,7 @@ import type { Diagram } from './model';
 import * as ops from './ops';
 import { OpError, type DiagramEvent, type EdgePatch, type NodePatch } from './ops';
 
-export type Selection = { kind: 'node' | 'edge'; id: string } | null;
+export type Selection = { kind: 'node' | 'edge' | 'group'; id: string } | null;
 export type Mode = 'select' | 'arrow';
 /** De onde veio a mudança: `local` (canvas), `code` (painel de código) ou `remote` (servidor, ex.: um curl). */
 export type Source = 'local' | 'code' | 'remote';
@@ -22,6 +22,8 @@ function localId(prefix: string, taken: { id: string }[]) {
 
 export class Store {
   selection: Selection = null;
+  /** Seleção múltipla (Shift+clique): ids de retângulos e/ou grupos, para agrupar. Vazia = só vale `selection`. */
+  picked: string[] = [];
   mode: Mode = 'select';
   private listeners: ((change: Change) => void)[] = [];
 
@@ -43,9 +45,31 @@ export class Store {
     return this.diagram.edges.find((e) => e.id === id);
   }
 
+  group(id: string) {
+    return this.diagram.groups?.find((g) => g.id === id);
+  }
+
   select(selection: Selection) {
     this.selection = selection;
+    this.picked = [];
     this.emit({ source: 'view' });
+  }
+
+  /** Shift+clique: junta o item aos escolhidos (ou o tira). O primeiro clique leva junto o que já estava selecionado. */
+  togglePick(id: string) {
+    const sel = this.selection;
+    if (!this.picked.length && sel && sel.kind !== 'edge' && sel.id !== id) this.picked = [sel.id];
+    this.picked = this.picked.includes(id) ? this.picked.filter((x) => x !== id) : [...this.picked, id];
+    if (!this.picked.length) this.selection = null;
+    else this.selection = { kind: this.group(this.picked.at(-1)!) ? 'group' : 'node', id: this.picked.at(-1)! };
+    this.emit({ source: 'view' });
+  }
+
+  /** Quem entra num grupo novo: os escolhidos com Shift ou, sem eles, o selecionado. */
+  get groupable(): string[] {
+    if (this.picked.length) return this.picked;
+    const sel = this.selection;
+    return sel && sel.kind !== 'edge' ? [sel.id] : [];
   }
 
   setMode(mode: Mode) {
@@ -71,7 +95,9 @@ export class Store {
   /** Tira a seleção se o elemento selecionado deixou de existir. */
   private keepSelection() {
     const sel = this.selection;
-    if (sel && !(sel.kind === 'node' ? this.node(sel.id) : this.edge(sel.id))) this.selection = null;
+    const exists = (kind: string, id: string) => (kind === 'node' ? this.node(id) : kind === 'group' ? this.group(id) : this.edge(id));
+    if (sel && !exists(sel.kind, sel.id)) this.selection = null;
+    this.picked = this.picked.filter((id) => this.node(id) || this.group(id));
   }
 
   replace(diagram: Diagram, source: Source) {
@@ -117,9 +143,30 @@ export class Store {
     this.run((d) => ops.updateEdge(d, id, patch), 'local', patch);
   }
 
+  /** Agrupa os itens escolhidos num grupo novo e o seleciona. Devolve o grupo, ou `undefined` se a operação foi recusada. */
+  groupSelected(text = 'Grupo') {
+    const members = this.groupable;
+    if (members.length < 2) return;
+    let id = '';
+    const ev = this.run((d) => ops.addGroup(d, { id: (id = localId('g', [...d.nodes, ...(d.groups ?? [])])), text, members }));
+    if (ev?.type !== 'groups.changed') return;
+    this.select({ kind: 'group', id });
+    return this.group(id);
+  }
+
+  /** Desfaz o grupo: os membros sobem para o pai dele. Nada é apagado. */
+  ungroup(id: string) {
+    this.run((d) => ops.removeGroup(d, id));
+  }
+
+  renameGroup(id: string, text: string) {
+    this.run((d) => ops.updateGroup(d, id, { text }));
+  }
+
   removeSelected() {
     const sel = this.selection;
     if (!sel) return;
+    if (sel.kind === 'group') return this.ungroup(sel.id);
     this.run((d) => (sel.kind === 'node' ? ops.removeNode(d, sel.id) : ops.removeEdge(d, sel.id)));
   }
 }

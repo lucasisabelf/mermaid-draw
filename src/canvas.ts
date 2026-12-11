@@ -1,7 +1,9 @@
 import { EXPORT_CSS } from './export';
+import { descendantNodeIds } from './groups';
 import { cleanOwner, OWNER_MAX, type DiagramNode } from './model';
+import { collapsedGroups, groupBox, project, type Frame, type Measure, type ProjEdge, type ProjNode, type Projection } from './projection';
 import type { Change, Selection, Store } from './store';
-import { contains, fitBox, lerpView, toScreen, toWorld, union, zoomAt, type Box, type View } from './viewport';
+import { contains, fitBox, lerpView, MIN_ZOOM, MIN_ZOOM_GROUPS, toScreen, toWorld, union, zoomAt, type Box, type View } from './viewport';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 export const DND_TYPE = 'application/x-mermaid-draw';
@@ -33,6 +35,9 @@ export function nodeSize(n: DiagramNode) {
   return { w: Math.max(NODE_MIN_W, content + NODE_PAD * 2), h: n.owner ? NODE_H_OWNER : NODE_H };
 }
 
+/** Tamanho no desenho de um retângulo ou do representante de um grupo (mostra só o nome). */
+const measure: Measure = (i) => nodeSize(i as DiagramNode);
+
 type Point = { x: number; y: number };
 /** select: clicar e arrastar retângulos; pan: a mão, arrastar move a vista. */
 export type Tool = 'select' | 'pan';
@@ -42,6 +47,8 @@ const VIEW_MS = 260;
 const FOCUS_ZOOM = 1.6;
 type Drag =
   | { kind: 'move'; id: string; dx: number; dy: number }
+  /** Arrastando um grupo: todos os retângulos dele andam juntos, a partir das posições do começo. */
+  | { kind: 'move-group'; id: string; start: Point; from: Map<string, Point> }
   /** Arrastando a vista: posição do ponteiro (tela) e da câmera no começo. */
   | { kind: 'pan'; start: Point; view: View; moved: boolean }
   | {
@@ -79,7 +86,7 @@ const LOOP_SPREAD = 18;
 const LOOP_HEIGHT = 60;
 
 /** Caminho da seta e posição do texto. `a === b` é um ciclo: um laço por cima do retângulo. */
-function edgeGeometry(a: DiagramNode, b: DiagramNode): { d: string; label: Point } {
+function edgeGeometry(a: DiagramNode, b: DiagramNode, shift = 0): { d: string; label: Point } {
   if (a === b) {
     const top = a.y - nodeSize(a).h / 2;
     const x1 = a.x - LOOP_SPREAD;
@@ -91,7 +98,11 @@ function edgeGeometry(a: DiagramNode, b: DiagramNode): { d: string; label: Point
   }
   const p1 = borderPoint(a, b);
   const p2 = borderPoint(b, a);
-  return { d: `M ${p1.x} ${p1.y} L ${p2.x} ${p2.y}`, label: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } };
+  // Setas nos dois sentidos entre o mesmo par: cada uma anda um pouco para o seu lado, para não se sobreporem.
+  const len = Math.hypot(p2.x - p1.x, p2.y - p1.y) || 1;
+  const ox = (-(p2.y - p1.y) / len) * shift;
+  const oy = ((p2.x - p1.x) / len) * shift;
+  return { d: `M ${p1.x + ox} ${p1.y + oy} L ${p2.x + ox} ${p2.y + oy}`, label: { x: (a.x + b.x) / 2 + ox, y: (a.y + b.y) / 2 + oy } };
 }
 
 export class Canvas {
@@ -107,6 +118,8 @@ export class Canvas {
   private spaceHeld = false;
   /** A câmera ou a ferramenta mudou (a barra de zoom acompanha). */
   onView: () => void = () => {};
+  /** Molduras dos grupos abertos, atrás de tudo. */
+  private frameLayer = el('g', { class: 'frames' });
   private edgeLayer = el('g');
   private nodeLayer = el('g');
   /** Mensagens percorrendo as setas e pulsos nos retângulos: fora das camadas que são redesenhadas. */
@@ -123,8 +136,17 @@ export class Canvas {
   private nodeGeometry = new Map<string, string>();
   /** Seleção já desenhada, para redesenhar só o que entrou e saiu dela. */
   private shownSelection: Selection = null;
+  private shownPicked = '';
   /** Duplo clique detectado à mão: o render recria os elementos entre os cliques. */
   private lastDown = { key: '', time: 0 };
+  /**
+   * Zoom semântico: com grupos, o que se desenha é a projeção do diagrama (derivada, nunca salva) e os
+   * grupos colapsados dependem só da escala da câmera. `null` enquanto o diagrama não tem grupos.
+   */
+  private proj: Projection | null = null;
+  private collapsed = new Set<string>();
+  /** Atualizações em lote (arrastar um grupo): o desenho só é refeito no fim. */
+  private batching = false;
 
   constructor(
     private host: HTMLElement,
@@ -136,7 +158,7 @@ export class Canvas {
       const m = el('marker', { id, viewBox: '0 0 10 10', refX: 10, refY: 5, markerWidth: 9, markerHeight: 9, orient: 'auto-start-reverse' }, defs);
       el('path', { d: 'M0 0 L10 5 L0 10 Z', class: cls }, m);
     }
-    this.viewport.append(this.edgeLayer, this.nodeLayer, this.animLayer, this.overlay);
+    this.viewport.append(this.frameLayer, this.edgeLayer, this.nodeLayer, this.animLayer, this.overlay);
     this.svg.append(this.viewport);
     host.append(this.svg);
 
@@ -198,6 +220,24 @@ export class Canvas {
     return this.view.k;
   }
 
+  private get hasGroups() {
+    return Boolean(this.store.diagram.groups?.length);
+  }
+
+  private get minZoom() {
+    return this.hasGroups ? MIN_ZOOM_GROUPS : MIN_ZOOM;
+  }
+
+  /** Zoom semântico: depois de mexer na câmera, colapsa e expande grupos conforme a nova escala (sem tocar no diagrama). */
+  private syncCollapse() {
+    if (!this.hasGroups) return;
+    const next = collapsedGroups(this.store.diagram, this.view.k, measure, this.collapsed);
+    const same = next.size === this.collapsed.size && [...next].every((id) => this.collapsed.has(id));
+    // Os representantes colapsados acompanham o zoom (crescem para continuar legíveis): refaz enquanto houver algum.
+    if (same && !next.size) return;
+    this.renderAll();
+  }
+
   setTool(tool: Tool) {
     this.tool = tool;
     this.renderTool();
@@ -220,6 +260,7 @@ export class Canvas {
     this.host.style.backgroundSize = `${20 * k}px ${20 * k}px`;
     this.host.style.backgroundPosition = `${x}px ${y}px`;
     this.editor?.dispatchEvent(new Event('reposition'));
+    this.syncCollapse();
     this.onView();
   }
 
@@ -249,13 +290,13 @@ export class Canvas {
   /** Zoom pelo centro da tela (botões − e +): `factor` multiplica a escala atual. */
   zoomBy(factor: number) {
     const { width, height } = this.size();
-    this.setView(zoomAt(this.view, this.view.k * factor, width / 2, height / 2));
+    this.setView(zoomAt(this.view, this.view.k * factor, width / 2, height / 2, this.minZoom));
   }
 
   /** Volta a 100%, mantendo o centro da tela. */
   resetZoom() {
     const { width, height } = this.size();
-    this.setView(zoomAt(this.view, 1, width / 2, height / 2));
+    this.setView(zoomAt(this.view, 1, width / 2, height / 2, this.minZoom));
   }
 
   /** Caixa de tudo o que está desenhado (retângulos, setas e textos), em coordenadas do desenho. */
@@ -265,8 +306,9 @@ export class Canvas {
       return { x: n.x - w / 2, y: n.y - h / 2, w, h };
     });
     // Setas (ciclos e textos) podem passar da borda dos retângulos.
-    if (this.edgeLayer.childElementCount) {
-      const b = this.edgeLayer.getBBox();
+    for (const layer of [this.edgeLayer, this.frameLayer]) {
+      if (!layer.childElementCount) continue;
+      const b = layer.getBBox();
       boxes.push({ x: b.x, y: b.y, w: b.width, h: b.height });
     }
     return union(boxes);
@@ -277,7 +319,7 @@ export class Canvas {
     const box = this.contentBox();
     if (!box) return this.setView({ x: 0, y: 0, k: 1 }, animate);
     const { width, height } = this.size();
-    this.setView(fitBox(box, width, height, 56, 1), animate);
+    this.setView(fitBox(box, width, height, 56, 1, this.minZoom), animate);
   }
 
   /** Há algo selecionado para o zoom no selecionado? */
@@ -288,6 +330,11 @@ export class Canvas {
   private selectionBox(): Box | null {
     const sel = this.store.selection;
     if (!sel) return null;
+    if (sel.kind === 'group') {
+      // Zoom num grupo: enquadra os componentes dele, que reaparecem ao chegar perto.
+      const b = groupBox(this.store.diagram, sel.id, measure);
+      return b ? { x: b.x0 - 60, y: b.y0 - 60, w: b.x1 - b.x0 + 120, h: b.y1 - b.y0 + 120 } : null;
+    }
     const ids = sel.kind === 'node' ? [sel.id] : [this.store.edge(sel.id)?.from, this.store.edge(sel.id)?.to];
     const boxes: Box[] = [];
     for (const id of ids) {
@@ -305,7 +352,7 @@ export class Canvas {
     const box = this.selectionBox();
     if (!box) return false;
     const { width, height } = this.size();
-    this.setView(fitBox(box, width, height, 60, FOCUS_ZOOM));
+    this.setView(fitBox(box, width, height, 60, FOCUS_ZOOM, this.minZoom));
     return true;
   }
 
@@ -316,7 +363,7 @@ export class Canvas {
     if (e.ctrlKey || e.metaKey) {
       const factor = Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0025));
       cancelAnimationFrame(this.viewAnim);
-      this.view = zoomAt(this.view, this.view.k * factor, p.x, p.y);
+      this.view = zoomAt(this.view, this.view.k * factor, p.x, p.y, this.minZoom);
     } else {
       const unit = e.deltaMode === 1 ? 16 : 1;
       const dx = (e.shiftKey && !e.deltaX ? e.deltaY : e.deltaX) * unit;
@@ -377,13 +424,34 @@ export class Canvas {
     const nodeEl = target.closest<SVGElement>('[data-node]');
     const edgeEl = target.closest<SVGElement>('[data-edge]');
     const ownerEl = target.closest<SVGElement>('[data-owner]');
+    const groupEl = target.closest<SVGElement>('[data-group]');
 
-    const key = handle ? '' : ownerEl ? `o:${nodeEl?.dataset.node}` : nodeEl ? `n:${nodeEl.dataset.node}` : edgeEl ? `e:${edgeEl.dataset.edge}` : 'bg';
+    const key = handle ? '' : ownerEl ? `o:${nodeEl?.dataset.node}` : nodeEl ? `n:${nodeEl.dataset.node}` : groupEl ? `g:${groupEl.dataset.group}` : edgeEl ? `e:${edgeEl.dataset.edge}` : 'bg';
     const isDouble = key !== '' && key === this.lastDown.key && e.timeStamp - this.lastDown.time < 350;
     this.lastDown = isDouble ? { key: '', time: 0 } : { key, time: e.timeStamp };
     if (isDouble) {
       e.preventDefault();
+      if (groupEl && !nodeEl) {
+        this.drag = null;
+        this.edit('group', groupEl.dataset.group!);
+        return;
+      }
       this.onDoubleClick(p, nodeEl?.dataset.node, edgeEl?.dataset.edge, Boolean(ownerEl));
+      return;
+    }
+
+    // Shift+clique: junta retângulos e grupos à seleção, para agrupá-los.
+    const pickId = nodeEl?.dataset.node ?? groupEl?.dataset.group;
+    if (e.shiftKey && pickId && !handle) {
+      this.store.togglePick(pickId);
+      return;
+    }
+    if (groupEl && !nodeEl && !handle) {
+      const id = groupEl.dataset.group!;
+      const from = new Map(descendantNodeIds(this.store.diagram, id).flatMap((nid) => (this.store.node(nid) ? [[nid, { x: this.store.node(nid)!.x, y: this.store.node(nid)!.y }] as const] : [])));
+      this.drag = { kind: 'move-group', id, start: p, from };
+      this.svg.setPointerCapture(e.pointerId);
+      this.store.select({ kind: 'group', id });
       return;
     }
 
@@ -428,6 +496,14 @@ export class Canvas {
     const p = this.point(e);
     if (d.kind === 'move') {
       if (this.store.node(d.id)) this.store.updateNode(d.id, { x: p.x - d.dx, y: p.y - d.dy });
+    } else if (d.kind === 'move-group') {
+      const dx = p.x - d.start.x;
+      const dy = p.y - d.start.y;
+      // Os retângulos do grupo andam juntos; o desenho é refeito uma vez só, no fim do lote.
+      this.batching = true;
+      for (const [id, o] of d.from) this.store.updateNode(id, { x: o.x + dx, y: o.y + dy });
+      this.batching = false;
+      this.renderAll();
     } else {
       if (Math.hypot(p.x - d.at.x, p.y - d.at.y) > 4) d.moved = true;
       d.at = p;
@@ -442,7 +518,7 @@ export class Canvas {
       return;
     }
     if (this.drag?.kind === 'connect' && !this.drag.sticky) this.finishConnect(e);
-    else if (this.drag?.kind === 'move') this.drag = null;
+    else if (this.drag?.kind === 'move' || this.drag?.kind === 'move-group') this.drag = null;
   };
 
   private finishConnect(e: PointerEvent) {
@@ -487,11 +563,18 @@ export class Canvas {
 
   // ---- edição de texto -------------------------------------------------
 
-  edit(kind: 'node' | 'edge' | 'owner', id: string) {
+  edit(kind: 'node' | 'edge' | 'owner' | 'group', id: string) {
     this.editor?.blur();
     let anchor: Point;
     let value: string;
-    if (kind === 'edge') {
+    if (kind === 'group') {
+      const g = this.store.group(id);
+      if (!g) return;
+      const shown = this.proj?.nodes.find((n) => n.id === id);
+      const frame = this.proj?.frames.find((f) => f.id === id);
+      anchor = shown ? { x: shown.x, y: shown.y } : frame ? { x: frame.x + frame.w / 2, y: frame.y + 12 } : { x: 0, y: 0 };
+      value = g.text;
+    } else if (kind === 'edge') {
       const e = this.store.edge(id);
       const a = e && this.store.node(e.from);
       const b = e && this.store.node(e.to);
@@ -508,7 +591,7 @@ export class Canvas {
     const input = document.createElement('input');
     input.className = 'inline-editor';
     input.value = value;
-    input.placeholder = { node: 'Texto do retângulo', edge: 'Texto da seta', owner: 'Quem cuida desta etapa?' }[kind];
+    input.placeholder = { node: 'Texto do retângulo', edge: 'Texto da seta', owner: 'Quem cuida desta etapa?', group: 'Nome do grupo' }[kind];
     if (kind === 'owner') input.maxLength = OWNER_MAX;
     // O campo fica sobre o desenho: acompanha a câmera (zoom e arrasto).
     const place = () => {
@@ -531,6 +614,11 @@ export class Canvas {
       input.remove();
       if (this.editor === input) this.editor = null;
       if (!commit) return;
+      if (kind === 'group') {
+        const g = this.store.group(id);
+        if (g && text && text !== g.text) this.store.renameGroup(id, text);
+        return;
+      }
       if (kind === 'edge') {
         const e = this.store.edge(id);
         if (e && text !== e.text) this.store.updateEdge(id, { text });
@@ -592,8 +680,11 @@ export class Canvas {
 
   private onChange = (change: Change) => {
     if (change.source !== 'view') {
+      if (this.batching) return;
       const ev = change.event;
-      switch (ev.type) {
+      // Com grupos o desenho é a projeção inteira: qualquer mudança a refaz (diagramas pequenos, custo baixo).
+      if (this.proj || this.hasGroups) this.renderAll();
+      else switch (ev.type) {
         case 'node.added':
         case 'node.updated':
           this.renderNode(ev.node.id);
@@ -608,6 +699,7 @@ export class Canvas {
           this.renderEdge(ev.type === 'edge.removed' ? ev.id : ev.edge.id);
           break;
         case 'diagram.replaced':
+        case 'groups.changed':
           this.renderAll();
           break;
       }
@@ -624,9 +716,9 @@ export class Canvas {
     this.onView();
   };
 
-  private isSelected(kind: 'node' | 'edge', id: string) {
+  private isSelected(kind: 'node' | 'edge' | 'group', id: string) {
     const sel = this.store.selection;
-    return sel?.kind === kind && sel.id === id;
+    return (sel?.kind === kind && sel.id === id) || (kind !== 'edge' && this.store.picked.includes(id));
   }
 
   /** Modo, seleção e linha provisória: redesenha só os elementos que entraram ou saíram da seleção. */
@@ -634,12 +726,21 @@ export class Canvas {
     this.svg.classList.toggle('mode-arrow', this.store.mode === 'arrow' || this.connecting);
     const before = this.shownSelection;
     const now = this.store.selection;
-    if (before?.kind !== now?.kind || before?.id !== now?.id) {
+    const pickedKey = this.store.picked.join(',');
+    if (this.proj && (before?.kind !== now?.kind || before?.id !== now?.id || pickedKey !== this.shownPicked)) {
       this.shownSelection = now;
+      this.shownPicked = pickedKey;
+      this.drawProjection();
+    } else if (!this.proj && (before?.kind !== now?.kind || before?.id !== now?.id || pickedKey !== this.shownPicked)) {
+      const olderPicks = this.shownPicked ? this.shownPicked.split(',') : [];
+      this.shownSelection = now;
+      this.shownPicked = pickedKey;
       for (const sel of [before, now]) {
         if (sel?.kind === 'node') this.renderNode(sel.id, false);
         if (sel?.kind === 'edge') this.renderEdge(sel.id);
       }
+      // Os retângulos escolhidos com Shift ficam marcados até agrupar.
+      for (const id of new Set([...olderPicks, ...this.store.picked])) if (this.store.node(id)) this.renderNode(id, false);
     }
     this.renderOverlay();
   }
@@ -647,13 +748,92 @@ export class Canvas {
   renderAll() {
     this.edgeLayer.replaceChildren();
     this.nodeLayer.replaceChildren();
+    this.frameLayer.replaceChildren();
     this.nodeEls.clear();
     this.edgeEls.clear();
     this.nodeGeometry.clear();
-    for (const e of this.store.diagram.edges) this.renderEdge(e.id);
-    for (const n of this.store.diagram.nodes) this.renderNode(n.id, false);
+    if (this.hasGroups) {
+      this.collapsed = collapsedGroups(this.store.diagram, this.view.k, measure, this.collapsed);
+      this.proj = project(this.store.diagram, this.collapsed, measure, this.view.k);
+      this.drawProjection();
+    } else {
+      this.proj = null;
+      this.collapsed = new Set();
+      for (const e of this.store.diagram.edges) this.renderEdge(e.id);
+      for (const n of this.store.diagram.nodes) this.renderNode(n.id, false);
+    }
+    this.shownSelection = this.store.selection;
+    this.shownPicked = this.store.picked.join(',');
     this.renderView();
   }
+
+  /** Desenha a projeção atual (molduras, setas, retângulos e grupos colapsados); o modelo não é tocado. */
+  private drawProjection() {
+    const p = this.proj;
+    if (!p) return;
+    this.frameLayer.replaceChildren();
+    this.edgeLayer.replaceChildren();
+    this.nodeLayer.replaceChildren();
+    this.nodeEls.clear();
+    this.edgeEls.clear();
+    for (const f of [...p.frames].sort((a, b) => a.depth - b.depth)) this.frameLayer.append(this.buildFrame(f));
+    const byId = new Map(p.nodes.map((n) => [n.id, n]));
+    const pairs = new Set(p.edges.map((e) => `${e.from}>${e.to}`));
+    for (const e of p.edges) {
+      const a = byId.get(e.from);
+      const b = byId.get(e.to);
+      if (!a || !b) continue;
+      const shift = e.from !== e.to && pairs.has(`${e.to}>${e.from}`) ? 7 : 0;
+      const g = this.buildEdge(e.id, e.single ? e.text : `×${e.count}`, a as DiagramNode, b as DiagramNode, e.animated, shift, e.single ? undefined : e);
+      this.edgeLayer.append(g);
+      this.edgeEls.set(e.id, g);
+    }
+    for (const n of p.nodes) {
+      const real = n.kind === 'node' ? this.store.node(n.id) : undefined;
+      const g = n.kind === 'group' ? this.buildGroupNode(n) : real ? this.buildNode(real) : null;
+      if (!g) continue;
+      this.nodeLayer.append(g);
+      this.nodeEls.set(n.id, g);
+    }
+  }
+
+  private buildFrame(f: Frame) {
+    const selected = this.isSelected('group', f.id);
+    // O nome do grupo aberto também cresce ao afastar, para continuar legível (até um limite).
+    const s = Math.min(6, Math.max(1, 0.9 / this.view.k));
+    const g = el('g', { class: `frame${selected ? ' selected' : ''}`, 'data-depth': Math.min(f.depth, 4) });
+    el('rect', { x: f.x, y: f.y, width: f.w, height: f.h, rx: RADIUS + 6, class: 'frame-rect' }, g);
+    // Só o cabeçalho recebe cliques: o resto da moldura deixa passar para o que está atrás dela.
+    const head = el('g', { class: 'frame-head', 'data-group': f.id }, g);
+    el('title', {}, head).textContent = `Grupo ${f.text} — clique para selecionar, duplo clique renomeia, G/Shift+G agrupa e desagrupa`;
+    el('rect', { x: f.x, y: f.y, width: Math.min(f.w, textWidth(f.text) * s + 24 * s), height: 24 * s, rx: RADIUS + 6, class: 'frame-head-bg' }, head);
+    const label = el('text', { x: f.x + 12 * s, y: f.y + 13 * s, class: 'frame-label' }, head);
+    label.textContent = f.text;
+    label.style.fontSize = `${12 * s}px`;
+    return g;
+  }
+
+  /** Grupo colapsado: um retângulo só, com o nome do grupo e quantos retângulos ele guarda. */
+  private buildGroupNode(n: ProjNode) {
+    const selected = this.isSelected('group', n.id);
+    const w = n.w / n.scale;
+    const h = n.h / n.scale;
+    const g = el('g', {
+      class: `node group-node${selected ? ' selected' : ''}${n.active ? ' active' : ''}`,
+      'data-group': n.id,
+      transform: `translate(${n.x} ${n.y}) scale(${n.scale}) translate(${-w / 2} ${-h / 2})`,
+    });
+    el('title', {}, g).textContent = `${n.text}: ${n.hidden} retângulos — aproxime o zoom para ver os componentes`;
+    if (selected) el('rect', { x: -4, y: -4, width: w + 8, height: h + 8, rx: RADIUS + 4, class: 'node-halo' }, g);
+    // Duas folhas atrás sugerem a pilha: há mais coisa aqui dentro.
+    el('rect', { x: 8, y: 8, width: w, height: h, rx: RADIUS, class: 'group-stack' }, g);
+    el('rect', { x: 4, y: 4, width: w, height: h, rx: RADIUS, class: 'group-stack' }, g);
+    el('rect', { width: w, height: h, rx: RADIUS, class: 'node-rect' }, g);
+    el('text', { x: w / 2, y: h / 2 - 5, class: 'node-label' }, g).textContent = n.text;
+    el('text', { x: w / 2, y: h / 2 + 12, class: 'group-count' }, g).textContent = `${n.hidden} itens`;
+    return g;
+  }
+
 
   /** Coloca `g` no lugar do elemento antigo de mesmo id (ou no fim da camada), ou remove se `g` for null. */
   private swap(map: Map<string, SVGGElement>, layer: SVGGElement, id: string, g: SVGGElement | null) {
@@ -687,10 +867,13 @@ export class Canvas {
     this.swap(this.edgeEls, this.edgeLayer, id, e && a && b ? this.buildEdge(e.id, e.text, a, b, Boolean(e.animated)) : null);
   }
 
-  private buildEdge(id: string, text: string, a: DiagramNode, b: DiagramNode, animated: boolean) {
-    const selected = this.isSelected('edge', id);
-    const g = el('g', { class: `edge${selected ? ' selected' : ''}${animated ? ' animated' : ''}`, 'data-edge': id });
-    const { d, label } = edgeGeometry(a, b);
+  private buildEdge(id: string, text: string, a: DiagramNode, b: DiagramNode, animated: boolean, shift = 0, agg?: ProjEdge) {
+    const selected = !agg && this.isSelected('edge', id);
+    // Seta agregada (várias originais entre os mesmos representantes): só leitura, sem data-edge, para que
+    // nenhum clique ou tecla a edite ou apague por engano. As originais continuam intactas no diagrama.
+    const g = el('g', { class: `edge${selected ? ' selected' : ''}${animated ? ' animated' : ''}${agg ? ' aggregated' : ''}`, ...(agg ? { 'data-agg': id } : { 'data-edge': id }) });
+    if (agg) el('title', {}, g).textContent = `${agg.count} conexões agregadas: ${agg.ids.join(', ')}`;
+    const { d, label } = edgeGeometry(a, b, shift);
     el('path', { d, class: 'edge-hit' }, g);
     el('path', { d, class: 'edge-line', 'marker-end': `url(#${selected ? 'arrow-sel' : 'arrow'})` }, g);
     if (text) {
@@ -745,17 +928,22 @@ export class Canvas {
    */
   pulseEdge(id: string, label = '') {
     const e = this.store.edge(id);
-    const g = this.edgeEls.get(id);
+    if (!e) return;
+    // Com grupos, o pulso viaja pela seta que mostra esta conexão (agregada ou não); se ela ficou interna
+    // a um grupo colapsado, o próprio grupo pulsa, sinalizando atividade lá dentro.
+    const shownId = this.proj ? this.proj.edgeOf.get(id) : id;
+    if (!shownId) return this.pulseNode(e.to);
+    const g = this.edgeEls.get(shownId);
     const line = g?.querySelector<SVGPathElement>('.edge-line');
-    if (!e || !g || !line) return;
+    if (!g || !line) return;
     g.classList.remove('flash');
     void g.getBoundingClientRect(); // reinicia a animação do rótulo
     g.classList.add('flash');
-    window.setTimeout(() => this.edgeEls.get(id)?.classList.remove('flash'), 1400);
+    window.setTimeout(() => this.edgeEls.get(shownId)?.classList.remove('flash'), 1400);
 
     if (reducedMotion()) return this.pulseNode(e.to);
-    const queued = this.inFlight.get(id) ?? 0;
-    this.inFlight.set(id, queued + 1);
+    const queued = this.inFlight.get(shownId) ?? 0;
+    this.inFlight.set(shownId, queued + 1);
     // Trilha própria: a seta pode ser redesenhada no meio do caminho sem interromper a mensagem.
     const track = el('path', { d: line.getAttribute('d')!, class: 'msg-track' }, this.animLayer);
     const dot = el('circle', { r: 5, class: 'msg-dot', opacity: 0 }, this.animLayer);
@@ -777,14 +965,15 @@ export class Canvas {
       track.remove();
       dot.remove();
       tag?.remove();
-      this.inFlight.set(id, (this.inFlight.get(id) ?? 1) - 1);
+      this.inFlight.set(shownId, (this.inFlight.get(shownId) ?? 1) - 1);
       this.pulseNode(e.to);
     };
     requestAnimationFrame(step);
   }
 
-  private pulseNode(id: string) {
-    const n = this.store.node(id);
+  private pulseNode(original: string) {
+    const id = this.proj?.repOf.get(original) ?? original;
+    const n = this.proj?.nodes.find((x) => x.id === id) ?? this.store.node(id);
     if (!n) return;
     const { w, h } = nodeSize(n);
     const ring = el('rect', { x: n.x - w / 2, y: n.y - h / 2, width: w, height: h, rx: RADIUS, class: 'pulse-ring' }, this.animLayer);

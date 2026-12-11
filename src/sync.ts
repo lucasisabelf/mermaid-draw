@@ -105,6 +105,9 @@ export class ServerSync {
       case 'edge.removed':
         this.drop(`${API}/edges/${ev.id}`);
         return this.send('DELETE', `${API}/edges/${ev.id}`);
+      case 'groups.changed':
+        // A hierarquia inteira é pequena: um PUT só mantém servidor e navegador iguais.
+        return this.send('PUT', `${API}/groups`, { groups: ev.groups });
       case 'diagram.replaced':
         for (const path of [...this.pending.keys()]) this.drop(path);
         return this.send('PUT', `${API}/diagram.json`, ev.diagram);

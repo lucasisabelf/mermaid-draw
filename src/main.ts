@@ -55,6 +55,22 @@ $('#ct-zoom-in').addEventListener('click', () => canvas.zoomBy(1.25));
 zoomLabel.addEventListener('click', () => canvas.resetZoom());
 $('#ct-fit').addEventListener('click', () => canvas.fitAll());
 focusButton.addEventListener('click', () => canvas.zoomToSelection());
+const groupButton = $<HTMLButtonElement>('#ct-group');
+const ungroupButton = $<HTMLButtonElement>('#ct-ungroup');
+function updateGroupButtons() {
+  groupButton.disabled = store.groupable.length < 2;
+  ungroupButton.disabled = store.selection?.kind !== 'group';
+}
+/** Agrupa os escolhidos e já abre o nome do grupo para digitar. */
+function groupNow() {
+  const g = store.groupSelected('Grupo');
+  if (g) canvas.edit('group', g.id);
+}
+function ungroupNow() {
+  if (store.selection?.kind === 'group') store.ungroup(store.selection.id);
+}
+groupButton.addEventListener('click', groupNow);
+ungroupButton.addEventListener('click', ungroupNow);
 canvas.onView();
 
 mermaid.initialize({
@@ -91,13 +107,14 @@ function save(code: string) {
 }
 
 function updateHint() {
+  updateGroupButtons();
   hintEl.textContent = canvas.connecting
     ? 'Clique (ou solte) sobre o retângulo de destino. Esc cancela.'
     : store.mode === 'arrow'
       ? 'Modo seta: arraste de um retângulo até outro. Esc volta ao modo seleção.'
       : store.selection?.kind === 'edge'
         ? 'Seta selecionada: M liga/desliga a animação, P manda uma mensagem por ela, duplo clique edita o texto, Delete remove.'
-        : 'Arraste os componentes para o canvas. Duplo clique edita o texto. A bolinha à esquerda (ou a tecla A) ativa/inativa. R define quem cuida da etapa. Delete remove. Arraste o fundo (ou segure Espaço) para mover a vista; Ctrl+roda dá zoom, F mostra tudo e Z dá zoom no selecionado.';
+        : 'Arraste os componentes para o canvas. Duplo clique edita o texto. A bolinha à esquerda (ou a tecla A) ativa/inativa. R define quem cuida da etapa. Delete remove. Arraste o fundo (ou segure Espaço) para mover a vista; Ctrl+roda dá zoom, F mostra tudo e Z dá zoom no selecionado. Shift+clique escolhe vários e G agrupa: ao afastar o zoom, o grupo vira um retângulo só.';
   document.querySelector('[data-tool="arrow"]')!.classList.toggle('active', store.mode === 'arrow');
 }
 
@@ -182,6 +199,11 @@ document.addEventListener('keydown', (e) => {
   } else if (e.key.toLowerCase() === 'p' && store.selection?.kind === 'edge' && !e.ctrlKey && !e.metaKey && !e.altKey) {
     // O pulso passa pelo servidor: todas as abas abertas veem a mensagem.
     if (!sync.pulse(store.selection.id)) canvas.pulseEdge(store.selection.id);
+  } else if (e.key.toLowerCase() === 'g' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    // G agrupa os escolhidos (Shift+clique); Shift+G desagrupa o grupo selecionado.
+    e.preventDefault();
+    if (e.shiftKey) ungroupNow();
+    else groupNow();
   } else if (e.key.toLowerCase() === 'a' && store.selection?.kind === 'node' && !e.ctrlKey && !e.metaKey) {
     store.toggleActive(store.selection.id);
   } else if (e.key.toLowerCase() === 'r' && store.selection?.kind === 'node' && !e.ctrlKey && !e.metaKey && !e.altKey) {
