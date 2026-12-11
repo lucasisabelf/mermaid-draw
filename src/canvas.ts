@@ -1,6 +1,7 @@
 import { EXPORT_CSS } from './export';
 import { descendantNodeIds } from './groups';
 import { cleanOwner, OWNER_MAX, type DiagramNode } from './model';
+import { midpoint, ropePath, routeEdge, type Rect } from './physics';
 import { collapsedGroups, groupBox, project, type Frame, type Measure, type ProjEdge, type ProjNode, type Projection } from './projection';
 import type { Change, Selection, Store } from './store';
 import { contains, fitBox, lerpView, MIN_ZOOM, MIN_ZOOM_GROUPS, toScreen, toWorld, union, zoomAt, type Box, type View } from './viewport';
@@ -149,6 +150,8 @@ export class Canvas {
   private proj: Projection | null = null;
   private collapsed = new Set<string>();
   private life = new Map<string, LifeView>();
+  /** Física ligada: as setas contornam os retângulos como cordas. */
+  private ropes = true;
   private weights = new Map<string, { weight: number; alive: number }>();
   /** Atualizações em lote (arrastar um grupo): o desenho só é refeito no fim. */
   private batching = false;
@@ -248,6 +251,23 @@ export class Canvas {
     this.life = life;
     this.weights = weights;
     this.renderAll();
+  }
+
+  /** Liga ou desliga a física das setas (contornar retângulos). */
+  setPhysics(on: boolean) {
+    this.ropes = on;
+    this.renderAll();
+  }
+
+  /** O que está sendo arrastado agora; a física não reage ao arrasto de um grupo inteiro. */
+  get draggingGroup() {
+    return this.drag?.kind === 'move-group';
+  }
+
+  /** Retângulos que as setas não podem atravessar (o desenho atual), menos os `exclude`. */
+  private obstacles(exclude: string[]): Rect[] {
+    const src = this.proj ? this.proj.nodes.map((n) => ({ id: n.id, x: n.x, y: n.y, w: n.w, h: n.h })) : this.store.diagram.nodes.map((n) => ({ id: n.id, x: n.x, y: n.y, ...nodeSize(n) }));
+    return src.filter((r) => !exclude.includes(r.id));
   }
 
   setTool(tool: Tool) {
@@ -878,7 +898,7 @@ export class Canvas {
     if (n) this.nodeGeometry.set(id, geometry);
     else this.nodeGeometry.delete(id);
     if (!withEdges || !moved) return;
-    for (const e of this.store.diagram.edges) if (e.from === id || e.to === id) this.renderEdge(e.id);
+    for (const e of this.store.diagram.edges) if (this.ropes || e.from === id || e.to === id) this.renderEdge(e.id);
   }
 
   private renderEdge(id: string) {
@@ -894,7 +914,10 @@ export class Canvas {
     // nenhum clique ou tecla a edite ou apague por engano. As originais continuam intactas no diagrama.
     const g = el('g', { class: `edge${selected ? ' selected' : ''}${animated ? ' animated' : ''}${agg ? ' aggregated' : ''}`, ...(agg ? { 'data-agg': id } : { 'data-edge': id }) });
     if (agg) el('title', {}, g).textContent = `${agg.count} conexões agregadas: ${agg.ids.join(', ')}`;
-    const { d, label } = edgeGeometry(a, b, shift);
+    const { d, label } = this.ropes && a !== b ? this.ropeGeometry(a, b, shift) : edgeGeometry(a, b, shift);
+    // Halo: uma faixa da cor do fundo por baixo da seta. Onde duas setas se cruzam, a de cima "corta" a de baixo,
+    // como uma corda passando por cima da outra (a ordem é a do desenho: a mais nova fica por cima).
+    el('path', { d, class: 'edge-halo' }, g);
     el('path', { d, class: 'edge-hit' }, g);
     el('path', { d, class: 'edge-line', 'marker-end': `url(#${selected ? 'arrow-sel' : 'arrow'})` }, g);
     if (text) {
@@ -903,6 +926,15 @@ export class Canvas {
       el('text', { x: label.x, y: label.y, class: 'edge-label' }, g).textContent = text;
     }
     return g;
+  }
+
+  /** Geometria da seta com física: reta se está livre; senão, uma corda que contorna o que estiver no caminho. */
+  private ropeGeometry(a: DiagramNode, b: DiagramNode, shift: number): { d: string; label: Point } {
+    const pts = routeEdge({ x: a.x, y: a.y }, { x: b.x, y: b.y }, this.obstacles([a.id, b.id]));
+    if (pts.length <= 2) return edgeGeometry(a, b, shift);
+    const inner = pts.slice(1, -1);
+    const path = [borderPoint(a, inner[0]), ...inner, borderPoint(b, inner[inner.length - 1])];
+    return { d: ropePath(path), label: midpoint(path) };
   }
 
   private buildNode(n: DiagramNode) {

@@ -3,6 +3,7 @@ import './style.css';
 import { Canvas, DND_TYPE, type Tool } from './canvas';
 import { DIAGRAM } from './diagrams';
 import { EvolutionUI } from './evolution-ui';
+import { PhysicsUI } from './physics-ui';
 import { downloadPng, downloadSvg } from './export';
 import { DiagramMenu } from './menu';
 import { parseMermaid, toMermaid, type Diagram } from './model';
@@ -73,6 +74,9 @@ function ungroupNow() {
 groupButton.addEventListener('click', groupNow);
 ungroupButton.addEventListener('click', ungroupNow);
 canvas.onView();
+
+// ---- física: retângulos sólidos e setas como cordas ----
+new PhysicsUI(store, canvas, $<HTMLButtonElement>('#ct-physics'));
 
 // ---- grafo evolutivo (PoC): painel com relógio, TTL, reprodução e convergência ----
 const evo = new EvolutionUI(store, canvas, $('#canvas'));

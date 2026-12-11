@@ -968,3 +968,20 @@ button.icon {
   font-size: 10px;
   fill: var(--muted);
 }
+
+/* ---- física: setas como cordas ---- */
+
+.edge-halo {
+  fill: none;
+  stroke: var(--bg);
+  stroke-width: 8;
+  stroke-linecap: round;
+  pointer-events: none;
+}
+.edge.selected .edge-halo {
+  stroke-width: 9;
+}
+#ct-physics[aria-pressed='true'] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}

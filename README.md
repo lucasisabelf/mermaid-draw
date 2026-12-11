@@ -324,3 +324,12 @@ O botão de grafo na barra do canvas abre o painel do **grafo evolutivo recursiv
 **Ligação com os grupos fractais:** o grupo tem **peso**, `S = 2 × origens independentes + filhos vivos` (em qualquer profundidade), então um grupo com mais filhos, e de origens mais diversas, pesa mais. O peso aparece como `★` no cabeçalho do grupo aberto e no retângulo do grupo colapsado, cuja borda engrossa com ele. Quem nasce de um membro de grupo entra no mesmo grupo. O zoom só muda o desenho: colapsar ou abrir não altera o ciclo de vida dos nós de dentro, que continuam expirando com o relógio.
 
 O motor é puro ([`src/evolution.ts`](src/evolution.ts), testes em `evolution.test.ts`) e o estado fica no navegador (localStorage), fora do Mermaid: diagramas estáticos não mudam. Limites da PoC: o estado não é sincronizado com o servidor, a convergência é sempre explícita (não há automática), a relevância é só `S = 2 × origens + evidências`, e a proveniência de nós mortos fica só no histórico do motor.
+
+## Física (retângulos sólidos e setas como cordas)
+
+Ligada por padrão (botão ⇄ na barra do canvas; a escolha fica no navegador). O motor é puro: [`src/physics.ts`](src/physics.ts).
+
+- **Retângulos sólidos:** mantêm **28 px** de folga entre as bordas. Ao arrastar, o retângulo arrastado é fixo e empurra os vizinhos, em cadeia. Ao criar um novo (paleta, evolução, consolidação), os que já estavam lá ficam parados e o novo desliza para o lugar livre mais próximo. Abrir um diagrama ou receber uma edição remota não reorganiza nada.
+- **Setas que contornam:** uma seta nunca atravessa um retângulo; ela o contorna passando pelos cantos, como uma corda esticada, com os cantos arredondados.
+- **Setas entre si podem se cruzar:** onde duas se cruzam, a mais nova passa por cima, com uma faixa da cor do fundo que "corta" a de baixo, como uma corda sobre a outra.
+- Fora do escopo: grupos colapsados (as setas os tratam como retângulos) e arrastar um grupo inteiro não disparam a separação.
