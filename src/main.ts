@@ -2,6 +2,7 @@ import mermaid from 'mermaid';
 import './style.css';
 import { Canvas, DND_TYPE, type Tool } from './canvas';
 import { DIAGRAM } from './diagrams';
+import { EvolutionUI } from './evolution-ui';
 import { downloadPng, downloadSvg } from './export';
 import { DiagramMenu } from './menu';
 import { parseMermaid, toMermaid, type Diagram } from './model';
@@ -72,6 +73,15 @@ function ungroupNow() {
 groupButton.addEventListener('click', groupNow);
 ungroupButton.addEventListener('click', ungroupNow);
 canvas.onView();
+
+// ---- grafo evolutivo (PoC): painel com relógio, TTL, reprodução e convergência ----
+const evo = new EvolutionUI(store, canvas, $('#canvas'));
+const evoButton = $<HTMLButtonElement>('#ct-evo');
+evoButton.addEventListener('click', () => {
+  const on = evoButton.getAttribute('aria-pressed') !== 'true';
+  evoButton.setAttribute('aria-pressed', String(on));
+  evo.show(on);
+});
 
 mermaid.initialize({
   startOnLoad: false,

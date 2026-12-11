@@ -65,6 +65,13 @@ export class Store {
     this.emit({ source: 'view' });
   }
 
+  /** Define os escolhidos de uma vez (como vários Shift+cliques). */
+  pick(ids: string[]) {
+    this.picked = ids.filter((i) => this.node(i) || this.group(i));
+    this.selection = this.picked.length ? { kind: 'node', id: this.picked.at(-1)! } : null;
+    this.emit({ source: 'view' });
+  }
+
   /** Quem entra num grupo novo: os escolhidos com Shift ou, sem eles, o selecionado. */
   get groupable(): string[] {
     if (this.picked.length) return this.picked;
@@ -161,6 +168,11 @@ export class Store {
 
   renameGroup(id: string, text: string) {
     this.run((d) => ops.updateGroup(d, id, { text }));
+  }
+
+  /** Remove um retângulo (e as setas dele) sem mexer na seleção de quem chamou. */
+  removeNode(id: string) {
+    if (this.node(id)) this.run((d) => ops.removeNode(d, id));
   }
 
   removeSelected() {

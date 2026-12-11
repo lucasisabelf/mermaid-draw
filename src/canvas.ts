@@ -16,6 +16,9 @@ const NODE_H_OWNER = 58;
 const NODE_MIN_W = 120;
 const NODE_PAD = 20;
 const RADIUS = 12;
+
+/** Vida de um retângulo no grafo evolutivo (só desenho): temporário, permanente ou consolidado. */
+export type LifeView = { kind: 'temporary' | 'permanent'; consolidated: boolean; frac: number; remaining: number | null; relevance: number };
 /** Duração da "mensagem" percorrendo a seta num pulso. */
 const MESSAGE_MS = 650;
 /** Intervalo entre mensagens seguidas na mesma seta. */
@@ -145,6 +148,7 @@ export class Canvas {
    */
   private proj: Projection | null = null;
   private collapsed = new Set<string>();
+  private life = new Map<string, LifeView>();
   /** Atualizações em lote (arrastar um grupo): o desenho só é refeito no fim. */
   private batching = false;
 
@@ -235,6 +239,12 @@ export class Canvas {
     const same = next.size === this.collapsed.size && [...next].every((id) => this.collapsed.has(id));
     // Os representantes colapsados acompanham o zoom (crescem para continuar legíveis): refaz enquanto houver algum.
     if (same && !next.size) return;
+    this.renderAll();
+  }
+
+  /** Estado do grafo evolutivo: vazio nos diagramas estáticos, que continuam iguais. */
+  setLife(life: Map<string, LifeView>) {
+    this.life = life;
     this.renderAll();
   }
 
@@ -888,7 +898,7 @@ export class Canvas {
     const { w, h } = nodeSize(n);
     const selected = this.isSelected('node', n.id);
     const g = el('g', {
-      class: `node${selected ? ' selected' : ''}${n.active ? ' active' : ''}`,
+      class: `node${selected ? ' selected' : ''}${n.active ? ' active' : ''}${this.lifeClass(n.id)}`,
       'data-node': n.id,
       transform: `translate(${n.x - w / 2} ${n.y - h / 2})`,
     });
@@ -912,12 +922,31 @@ export class Canvas {
       el('rect', { x: w / 2 - pw / 2, y: h + 8, width: pw, height: 20, rx: 10, class: 'add-owner-bg' }, pg);
       el('text', { x: w / 2, y: h + 18.5, class: 'add-owner-label' }, pg).textContent = label;
     }
+    this.addLifeParts(g, n.id, w, h);
     el('circle', { cx: w, cy: h / 2, r: 6, class: 'handle', 'data-handle': n.id }, g);
     const toggle = el('g', { class: 'status', 'data-toggle': n.id }, g);
     el('title', {}, toggle).textContent = n.active ? 'Ativo — clique para inativar' : 'Inativo — clique para ativar';
     el('circle', { cx: 11, cy: h / 2, r: 9, class: 'status-hit' }, toggle);
     el('circle', { cx: 11, cy: h / 2, r: 4, class: 'status-dot' }, toggle);
     return g;
+  }
+
+  private lifeClass(id: string) {
+    const l = this.life.get(id);
+    return l ? (l.consolidated ? ' life-cons' : l.kind === 'permanent' ? ' life-perm' : ' life-temp') : '';
+  }
+
+  /** Temporário: barra de TTL que esvazia e o tempo restante. Consolidado: a relevância. */
+  private addLifeParts(g: SVGGElement, id: string, w: number, h: number) {
+    const l = this.life.get(id);
+    if (!l) return;
+    if (l.kind === 'temporary') {
+      el('rect', { x: 12, y: h - 9, width: w - 24, height: 3, rx: 1.5, class: 'ttl-track' }, g);
+      el('rect', { x: 12, y: h - 9, width: Math.max(0, (w - 24) * l.frac), height: 3, rx: 1.5, class: 'ttl-bar' }, g);
+      el('text', { x: w - 8, y: -6, class: 'life-tag', 'text-anchor': 'end' }, g).textContent = `TTL ${l.remaining}`;
+    } else if (l.consolidated || l.relevance > 1) {
+      el('text', { x: w - 8, y: -6, class: 'life-tag', 'text-anchor': 'end' }, g).textContent = `${l.consolidated ? 'consolidado · ' : ''}★ ${l.relevance}`;
+    }
   }
 
   // ---- pulso: uma mensagem percorrendo a seta ---------------------------

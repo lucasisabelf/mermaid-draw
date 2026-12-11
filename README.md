@@ -311,3 +311,14 @@ server/diagrams.ts vários diagramas (uma pasta cada), a API da lista e o plugin
 ## Licença
 
 MIT
+
+## Grafo evolutivo (PoC, experimental)
+
+O botão de grafo na barra do canvas abre o painel do **grafo evolutivo recursivo**: o diagrama ganha ciclo de vida, num relógio lógico (▶ roda um ciclo por segundo, ⏭ avança um).
+
+- **Reprodução:** o retângulo selecionado gera um filho **temporário** (com TTL) ou **permanente**. O filho herda as **origens** (as raízes de onde descende).
+- **Mortalidade:** ao expirar, o temporário some e leva, em cascata, os descendentes temporários, mesmo com TTL sobrando. Um descendente **permanente** é fronteira: sobrevive e leva a própria descendência.
+- **Convergência:** só vale como evidência se as origens são **disjuntas**; dez descendentes da mesma raiz contam como uma origem. *Sugerir convergência* acha o par independente mais próximo; *associar* reforça a relevância (uma vez por par); *consolidar* funde o par num nó permanente (verde) ligado às raízes por setas de proveniência. Os temporários que convergiram saem, e o consolidado fica depois que as linhagens morrem.
+- Limites de população (40), profundidade (6) e nascimentos por ciclo (3). A mesma sequência de eventos dá o mesmo resultado.
+
+O motor é puro ([`src/evolution.ts`](src/evolution.ts), testes em `evolution.test.ts`) e o estado fica no navegador (localStorage), fora do Mermaid: diagramas estáticos não mudam. Limites da PoC: o estado não é sincronizado com o servidor, a convergência é sempre explícita (não há automática), a relevância é só `S = 2 × origens + evidências`, e a proveniência de nós mortos fica só no histórico do motor.
